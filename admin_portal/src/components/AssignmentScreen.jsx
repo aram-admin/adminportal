@@ -1,11 +1,13 @@
 import React, { useState, useMemo } from 'react';
 import { Search, Users, Loader, AlertTriangle } from 'lucide-react';
 import { ALL_CANDIDATE_STATUSES, formatStatus, sourceBadgeClass } from '../constants';
+import CandidateDetailsModal from './CandidateDetailsModal';
+import LoadMoreFooter from './LoadMoreFooter';
 
 import { useConfirm } from '../context/ConfirmContext';
 
 export default function AssignmentScreen({
-  candidates, subAdmins, loading, onAssign, duplicates = [],
+  candidates, subAdmins, loading, onAssign, duplicates = [], statusCounts = {}, pagination,
 }) {
   const { showAlert } = useConfirm();
   const [search, setSearch] = useState('');
@@ -18,6 +20,7 @@ export default function AssignmentScreen({
   const [subAdminId, setSubAdminId] = useState('');
   const [roundRobin, setRoundRobin] = useState(false);
   const [selectedSubAdmins, setSelectedSubAdmins] = useState([]);
+  const [selectedCandidate, setSelectedCandidate] = useState(null);
 
   const duplicatePhones = useMemo(() => {
     const set = new Set();
@@ -88,7 +91,14 @@ export default function AssignmentScreen({
           </select>
           <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-sm border border-slate-200 rounded-lg px-2 py-2">
             <option value="">All Statuses</option>
-            {ALL_CANDIDATE_STATUSES.map((s) => <option key={s} value={s}>{formatStatus(s)}</option>)}
+            {ALL_CANDIDATE_STATUSES.map((s) => {
+              const count = statusCounts[s] ?? 0;
+              return (
+                <option key={s} value={s}>
+                  {formatStatus(s)} ({count})
+                </option>
+              );
+            })}
           </select>
           <select value={districtFilter} onChange={(e) => setDistrictFilter(e.target.value)} className="text-sm border border-slate-200 rounded-lg px-2 py-2">
             <option value="">All Districts</option>
@@ -156,7 +166,12 @@ export default function AssignmentScreen({
                 <tr key={c.id} className="hover:bg-slate-50">
                   <td className="p-3"><input type="checkbox" checked={selected.has(c.id)} onChange={() => toggleSelect(c.id)} /></td>
                   <td className="p-3 font-medium">
-                    {c.fullName || 'N/A'}
+                    <span 
+                      onClick={() => setSelectedCandidate(c)} 
+                      className="hover:underline hover:text-indigo-650 cursor-pointer text-indigo-600 transition-colors"
+                    >
+                      {c.fullName || 'N/A'}
+                    </span>
                     {duplicatePhones.has(c.phoneNumber1) && (
                       <AlertTriangle className="inline w-3.5 h-3.5 text-amber-500 ml-1" title="Duplicate phone" />
                     )}
@@ -175,6 +190,15 @@ export default function AssignmentScreen({
             </tbody>
           </table>
         </div>
+      )}
+
+      {!loading && <LoadMoreFooter pagination={pagination} />}
+
+      {selectedCandidate && (
+        <CandidateDetailsModal
+          candidate={selectedCandidate}
+          onClose={() => setSelectedCandidate(null)}
+        />
       )}
     </div>
   );

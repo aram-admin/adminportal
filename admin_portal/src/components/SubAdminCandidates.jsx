@@ -4,28 +4,61 @@ import {
 } from 'lucide-react';
 import { ALL_CANDIDATE_STATUSES, formatStatus } from '../constants';
 import AddCandidateModal from './AddCandidateModal';
+import CandidateDetailsModal from './CandidateDetailsModal';
+import LoadMoreFooter from './LoadMoreFooter';
 
 const SUB_ADMIN_STATUSES = ALL_CANDIDATE_STATUSES.filter(
   (s) => !['PLACED', 'REJECTED_BY_EMPLOYER'].includes(s),
 );
 
 export default function SubAdminCandidates({
-  candidates, loading, stats, onRefresh, onAddCandidate, onUpdateStatus, onAddNote, onFetchNotes,
+  candidates, loading, stats, onRefresh, onAddCandidate, onUpdateStatus, onAddNote, onFetchNotes, statusCounts = {}, onEditCandidate, pagination,
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState('ALL');
+  const [minAge, setMinAge] = useState('');
+  const [maxAge, setMaxAge] = useState('');
   const [expandedId, setExpandedId] = useState(null);
   const [notes, setNotes] = useState({});
   const [noteText, setNoteText] = useState('');
   const [callbackDate, setCallbackDate] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [editingCandidate, setEditingCandidate] = useState(null);
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [selectedCandidate, setSelectedCandidate] = useState(null);
+
+  const getAge = (dobString) => {
+    if (!dobString) return null;
+    const birthDate = new Date(dobString);
+    if (isNaN(birthDate.getTime())) return null;
+    const today = new Date();
+    let age = today.getFullYear() - birthDate.getFullYear();
+    const m = today.getMonth() - birthDate.getMonth();
+    if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+      age--;
+    }
+    return age;
+  };
 
   const displayedCandidates = candidates.filter((c) => {
     const matchesSearch = c.fullName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       c.phoneNumber1?.includes(searchQuery);
     const matchesFilter = filter === 'ALL' || c.status === filter;
-    return matchesSearch && matchesFilter;
+    
+    let matchesAge = true;
+    if (minAge || maxAge) {
+      const age = getAge(c.dob);
+      if (age === null) {
+        matchesAge = false;
+      } else {
+        const minVal = minAge === '' || isNaN(Number(minAge)) ? 18 : Number(minAge);
+        const maxVal = maxAge === '' || isNaN(Number(maxAge)) ? 99 : Number(maxAge);
+        matchesAge = age >= minVal && age <= maxVal;
+      }
+    }
+    
+    return matchesSearch && matchesFilter && matchesAge;
   });
 
   const handleExpand = async (candidateId) => {
@@ -78,6 +111,20 @@ export default function SubAdminCandidates({
     }
   };
 
+  const handleEdit = async (candidateId, payload) => {
+    setSubmitting(true);
+    try {
+      await onEditCandidate(candidateId, payload);
+      setShowEditModal(false);
+      setEditingCandidate(null);
+      onRefresh();
+    } catch (err) {
+      console.warn('Failed to edit candidate:', err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const isCallbackDue = (candidate) => {
     const logs = notes[candidate.id] || [];
     const due = logs.find((l) => l.callbackAt && new Date(l.callbackAt) <= new Date());
@@ -111,32 +158,60 @@ export default function SubAdminCandidates({
             placeholder="Search your assigned candidates..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-lg text-sm bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+            className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-lg text-sm bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
           />
         </div>
         <button
           onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium cursor-pointer shadow-sm"
+          className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium cursor-pointer shadow-sm"
         >
           <Plus className="w-4 h-4" /> Add Candidate
         </button>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 items-center">
         <select
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 bg-white cursor-pointer"
         >
           <option value="ALL">All Statuses</option>
-          {ALL_CANDIDATE_STATUSES.map((s) => (
-            <option key={s} value={s}>{formatStatus(s)}</option>
-          ))}
+          {ALL_CANDIDATE_STATUSES.map((s) => {
+            const count = statusCounts[s] ?? 0;
+            return (
+              <option key={s} value={s}>
+                {formatStatus(s)} ({count})
+              </option>
+            );
+          })}
         </select>
+
+        <div className="flex items-center gap-1.5 border border-slate-200 rounded-lg bg-white px-2.5 py-1">
+          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Age:</span>
+          <input
+            type="number"
+            min="18"
+            max="99"
+            placeholder="Min"
+            value={minAge}
+            onChange={(e) => setMinAge(e.target.value)}
+            className="w-10 text-xs font-semibold focus:outline-none bg-transparent"
+          />
+          <span className="text-slate-300 font-normal text-xs">-</span>
+          <input
+            type="number"
+            min="18"
+            max="99"
+            placeholder="Max"
+            value={maxAge}
+            onChange={(e) => setMaxAge(e.target.value)}
+            className="w-10 text-xs font-semibold focus:outline-none bg-transparent"
+          />
+        </div>
       </div>
 
       {loading ? (
-        <div className="flex justify-center py-12"><Loader className="w-6 h-6 animate-spin text-emerald-600" /></div>
+        <div className="flex justify-center py-12"><Loader className="w-6 h-6 animate-spin text-indigo-600" /></div>
       ) : displayedCandidates.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-slate-500">
           No assigned candidates found in your queue.
@@ -148,14 +223,19 @@ export default function SubAdminCandidates({
               <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h4 className="font-bold text-slate-900">{candidate.fullName || 'N/A'}</h4>
+                    <h4 
+                      onClick={() => setSelectedCandidate(candidate)} 
+                      className="font-bold text-indigo-600 hover:text-indigo-850 hover:underline cursor-pointer transition-colors"
+                    >
+                      {candidate.fullName || 'N/A'}
+                    </h4>
                     {isCallbackDue(candidate) && (
                       <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-rose-100 text-rose-700 border border-rose-200">
                         CALLBACK DUE
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] font-mono text-emerald-600">#{candidate.id}</p>
+                  <p className="text-[11px] font-mono text-indigo-600">#{candidate.id}</p>
                   <div className="text-xs text-slate-600 mt-1 space-y-0.5">
                     <p><strong>Mobile:</strong> {candidate.phoneNumber1}</p>
                     <p><strong>District:</strong> {candidate.presentDistrict || 'N/A'}</p>
@@ -173,6 +253,15 @@ export default function SubAdminCandidates({
                       <option key={s} value={s}>{formatStatus(s)}</option>
                     ))}
                   </select>
+                  <button
+                    onClick={() => {
+                      setEditingCandidate(candidate);
+                      setShowEditModal(true);
+                    }}
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer transition-colors"
+                  >
+                    Edit
+                  </button>
                   <button
                     onClick={() => handleExpand(candidate.id)}
                     className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
@@ -219,7 +308,7 @@ export default function SubAdminCandidates({
                     <button
                       onClick={() => handleAddNote(candidate.id)}
                       disabled={submitting}
-                      className="px-4 py-2 bg-emerald-600 text-white text-xs font-medium rounded-lg cursor-pointer disabled:opacity-60"
+                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg cursor-pointer disabled:opacity-60"
                     >
                       Add Note
                     </button>
@@ -231,11 +320,32 @@ export default function SubAdminCandidates({
         </div>
       )}
 
+      {!loading && <LoadMoreFooter pagination={pagination} />}
+
       {showAddModal && (
         <AddCandidateModal
           onClose={() => setShowAddModal(false)}
           onSubmit={handleCreate}
           submitting={submitting}
+        />
+      )}
+
+      {showEditModal && editingCandidate && (
+        <AddCandidateModal
+          onClose={() => {
+            setShowEditModal(false);
+            setEditingCandidate(null);
+          }}
+          onSubmit={(payload) => handleEdit(editingCandidate.id, payload)}
+          submitting={submitting}
+          candidate={editingCandidate}
+        />
+      )}
+
+      {selectedCandidate && (
+        <CandidateDetailsModal
+          candidate={selectedCandidate}
+          onClose={() => setSelectedCandidate(null)}
         />
       )}
     </div>

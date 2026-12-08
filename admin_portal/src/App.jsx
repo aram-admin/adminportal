@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import Toast from './components/Toast';
@@ -13,6 +13,44 @@ import SubAdminManagement from './components/SubAdminManagement';
 import AdminManagement from './components/AdminManagement';
 import AnalyticsDashboard from './components/AnalyticsDashboard';
 import { apiFetch, getStoredUser, fetchMe } from './api';
+import { formatStatus } from './constants';
+import {
+  listEmployers,
+  createEmployer,
+  updateEmployerStatus as apiUpdateEmployerStatus,
+  fetchEmployerJobs,
+} from './services/employerService';
+import {
+  listCandidatesAdmin,
+  listCandidatesSubAdmin,
+  listCandidateDuplicates,
+  fetchCandidateAdmin,
+  createCandidateSubAdmin,
+  assignCandidates,
+  updateCandidateAdmin,
+  updateCandidateSubAdmin,
+  updateCandidateStatusAdmin,
+  updateCandidateStatusSubAdmin,
+  fetchCandidateNotes,
+  addCandidateNote,
+  fetchJobMatches as apiFetchJobMatches,
+} from './services/candidateService';
+import {
+  listSubAdmins,
+  listAdmins,
+  fetchSubAdminStats as apiFetchSubAdminStats,
+  fetchSmtpStatus,
+  createAdmin,
+  createSubAdmin,
+  updateAdmin,
+  updateSubAdmin,
+  activateAdmin,
+  deactivateAdmin,
+  activateSubAdmin,
+  deactivateSubAdmin,
+  deleteAdmin,
+  deleteSubAdmin,
+} from './services/adminService';
 
 function defaultTab(role) {
   if (role === 'SUB_ADMIN') return 'candidates';
@@ -31,12 +69,22 @@ export default function App() {
   const [employers, setEmployers] = useState([]);
   const [employers_filter, setEmployersFilter] = useState('ACTIVE');
   const [candidates, setCandidates] = useState([]);
+  const [statusCounts, setStatusCounts] = useState({});
+  const [candidatePagination, setCandidatePagination] = useState(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const candidateRequestRef = useRef(0);
+  const candidatesRef = useRef([]);
+  useEffect(() => { candidatesRef.current = candidates; }, [candidates]);
   const [candidates_filter, setCandidatesFilter] = useState('PENDING_ADMIN_CALL');
   const [candidates_district, setCandidatesDistrict] = useState('');
   const [candidates_role, setCandidatesRole] = useState('');
+  const [candidates_minAge, setCandidatesMinAge] = useState('');
+  const [candidates_maxAge, setCandidatesMaxAge] = useState('');
   const [sortBy, setSortBy] = useState('name');
+  const [sortDirection, setSortDirection] = useState('desc');
   const [jobs, setJobs] = useState([]);
   const [matchedCandidates, setMatchedCandidates] = useState([]);
+  const [matchTotal, setMatchTotal] = useState(0);
   const [selectedJob, setSelectedJob] = useState(null);
   const [subAdmins, setSubAdmins] = useState([]);
   const [admins, setAdmins] = useState([]);
@@ -57,7 +105,7 @@ export default function App() {
 
   useEffect(() => {
     if (user && user.role === 'SUPER_ADMIN') {
-      apiFetch('/api/super-admin/smtp-status')
+      fetchSmtpStatus()
         .then((res) => {
           if (res.healthy === false) {
             setSmtpError(res.error || 'Authentication Failed');
@@ -91,17 +139,23 @@ export default function App() {
     setLoading(true);
     setError('');
     try {
-      const data = await apiFetch(`/api/admin/employers?status=${employers_filter}`);
+      const targetFilter = activeTab === 'tracker' ? 'ACTIVE' : employers_filter;
+      const data = await listEmployers(targetFilter);
       setEmployers(data.employers || []);
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [employers_filter]);
+  }, [activeTab, employers_filter]);
 
-  const fetchCandidates = useCallback(async () => {
-    setLoading(true);
+  // Loads page 1 (replacing the list) or, with { append: true }, the next page.
+  // The directory filters on the server, so it pages by 100; the assignment and
+  // sub-admin screens filter the loaded list in the browser, so they load 500 at a time.
+  const fetchCandidates = useCallback(async ({ append = false, page = 1 } = {}) => {
+    const requestId = ++candidateRequestRef.current;
+    if (append) setLoadingMore(true);
+    else setLoading(true);
     setError('');
     try {
       const query = new URLSearchParams();
@@ -109,14 +163,21 @@ export default function App() {
       if (targetStatus && !isSubAdmin) query.append('status', targetStatus);
       if (candidates_district && activeTab !== 'assignment') query.append('district', candidates_district);
       if (candidates_role && activeTab !== 'assignment') query.append('role', candidates_role);
+      if (candidates_minAge && activeTab !== 'assignment') query.append('minAge', candidates_minAge);
+      if (candidates_maxAge && activeTab !== 'assignment') query.append('maxAge', candidates_maxAge);
       if (searchQuery) query.append('search', searchQuery);
+      query.append('page', String(page));
+      query.append('pageSize', isSubAdmin || activeTab === 'assignment' ? '500' : '100');
 
-      const path = isSubAdmin
-        ? `/api/sub-admin/candidates?${query}`
-        : `/api/admin/candidates?${query}`;
+      const queryString = query.toString();
+      const data = isSubAdmin
+        ? await listCandidatesSubAdmin(queryString)
+        : await listCandidatesAdmin(queryString);
 
-      const data = await apiFetch(path);
-      let list = data.candidates || [];
+      // A newer request (filter change, refresh) started meanwhile: drop this response
+      if (requestId !== candidateRequestRef.current) return;
+
+      let list = append ? [...candidatesRef.current, ...(data.candidates || [])] : (data.candidates || []);
       if (sortBy === 'salary') {
         const parseSalaryValue = (val) => {
           if (!val) return 0;
@@ -127,16 +188,32 @@ export default function App() {
         list = [...list].sort((a, b) => {
           const aVal = parseSalaryValue(a.expectedSalary);
           const bVal = parseSalaryValue(b.expectedSalary);
-          return bVal - aVal;
+          return sortDirection === 'asc' ? aVal - bVal : bVal - aVal;
         });
       }
       setCandidates(list);
+      setStatusCounts(data.statusCounts || {});
+      setCandidatePagination(data.pagination || null);
     } catch (err) {
-      setError(err.message);
+      if (requestId === candidateRequestRef.current) setError(err.message);
     } finally {
-      setLoading(false);
+      if (append) setLoadingMore(false);
+      else setLoading(false);
     }
-  }, [activeTab, candidates_filter, candidates_district, candidates_role, searchQuery, sortBy, isSubAdmin]);
+  }, [activeTab, candidates_filter, candidates_district, candidates_role, candidates_minAge, candidates_maxAge, searchQuery, sortBy, sortDirection, isSubAdmin]);
+
+  const loadMoreCandidates = useCallback(() => {
+    if (!candidatePagination?.hasMore || loadingMore) return;
+    fetchCandidates({ append: true, page: candidatePagination.page + 1 });
+  }, [candidatePagination, loadingMore, fetchCandidates]);
+
+  const paginationProps = {
+    loadedCount: candidates.length,
+    totalCount: candidatePagination?.total ?? candidates.length,
+    hasMore: !!candidatePagination?.hasMore,
+    loadingMore,
+    onLoadMore: loadMoreCandidates,
+  };
 
   const fetchJobs = useCallback(async () => {
     setLoading(true);
@@ -154,7 +231,7 @@ export default function App() {
 
   const fetchSubAdmins = useCallback(async () => {
     try {
-      const data = await apiFetch('/api/admin/sub-admins');
+      const data = await listSubAdmins();
       setSubAdmins(data.subAdmins || []);
     } catch (err) {
       console.error(err);
@@ -163,7 +240,7 @@ export default function App() {
 
   const fetchAdmins = useCallback(async () => {
     try {
-      const data = await apiFetch('/api/super-admin/admins');
+      const data = await listAdmins();
       setAdmins(data.admins || []);
     } catch (err) {
       console.error(err);
@@ -172,7 +249,7 @@ export default function App() {
 
   const fetchDuplicates = useCallback(async () => {
     try {
-      const data = await apiFetch('/api/admin/candidates/duplicates');
+      const data = await listCandidateDuplicates();
       setDuplicates(data.duplicates || []);
     } catch (err) {
       console.error(err);
@@ -181,7 +258,7 @@ export default function App() {
 
   const fetchSubAdminStats = useCallback(async () => {
     try {
-      const data = await apiFetch('/api/sub-admin/me/stats');
+      const data = await apiFetchSubAdminStats();
       setSubAdminStats(data.stats);
     } catch (err) {
       console.error(err);
@@ -191,10 +268,12 @@ export default function App() {
   const fetchJobMatches = async (jobId) => {
     setLoading(true);
     try {
-      const data = await apiFetch(`/api/admin/jobs/${jobId}/matches`);
+      const data = await apiFetchJobMatches(jobId);
       setMatchedCandidates(data.matches || []);
+      setMatchTotal(data.totalMatches ?? (data.matches || []).length);
     } catch (err) {
       setMatchedCandidates([]);
+      setMatchTotal(0);
     } finally {
       setLoading(false);
     }
@@ -202,7 +281,7 @@ export default function App() {
 
   useEffect(() => {
     if (!user) return;
-    if (activeTab === 'verification' && isAdmin) fetchEmployers();
+    if ((activeTab === 'verification' || activeTab === 'tracker') && isAdmin) fetchEmployers();
   }, [activeTab, employers_filter, user, isAdmin, fetchEmployers]);
 
   useEffect(() => {
@@ -211,27 +290,35 @@ export default function App() {
       fetchCandidates();
       if (isSubAdmin) fetchSubAdminStats();
     }
-  }, [activeTab, candidates_filter, candidates_district, candidates_role, searchQuery, sortBy, user, fetchCandidates, fetchSubAdminStats, isSubAdmin]);
+  }, [activeTab, candidates_filter, candidates_district, candidates_role, candidates_minAge, candidates_maxAge, searchQuery, sortBy, user, fetchCandidates, fetchSubAdminStats, isSubAdmin]);
 
   useEffect(() => {
     if (!user) return;
-    if (['tracker', 'match', 'assignment', 'candidates'].includes(activeTab) && isAdmin) {
+    const hasAccess = ['tracker', 'assignment', 'candidates'].includes(activeTab) && isAdmin;
+    const hasMatchAccess = activeTab === 'match' && isSuperAdmin;
+    if (hasAccess || hasMatchAccess) {
       fetchJobs();
       fetchDuplicates();
     }
-  }, [activeTab, user, isAdmin, fetchJobs, fetchDuplicates]);
+  }, [activeTab, user, isAdmin, isSuperAdmin, fetchJobs, fetchDuplicates]);
 
   useEffect(() => {
     if (!user) return;
-    if (activeTab === 'match' && isAdmin) {
+    if (activeTab === 'match' && isSuperAdmin) {
       fetchJobs().then((jobsList) => {
         if (jobsList?.length > 0) {
-          fetchJobMatches(jobsList[0].id);
-          setSelectedJob(jobsList[0]);
+          if (jobsList.length > 1) {
+            const allRolesJob = { id: 'all', roleTitle: 'All Roles', employer: { companyName: 'All Companies' } };
+            setSelectedJob(allRolesJob);
+            fetchJobMatches('all');
+          } else {
+            setSelectedJob(jobsList[0]);
+            fetchJobMatches(jobsList[0].id);
+          }
         }
       });
     }
-  }, [activeTab, user, isAdmin]);
+  }, [activeTab, user, isSuperAdmin]);
 
   useEffect(() => {
     if (!user) return;
@@ -251,14 +338,38 @@ export default function App() {
 
   const updateEmployerStatus = async (employerId, newStatus) => {
     try {
-      await apiFetch(`/api/admin/employers/${employerId}/status`, {
-        method: 'PUT',
-        body: JSON.stringify({ status: newStatus }),
-      });
+      await apiUpdateEmployerStatus(employerId, newStatus);
       setSuccessMessage(`Employer ${newStatus.toLowerCase()}!`);
       fetchEmployers();
     } catch (err) {
       setError(err.message);
+    }
+  };
+
+  const handleCreateEmployer = async (employerData) => {
+    try {
+      setError('');
+      await createEmployer(employerData);
+      setSuccessMessage('Employer account created successfully.');
+      fetchEmployers();
+    } catch (err) {
+      setError(err.message || 'Failed to create employer account');
+      throw err;
+    }
+  };
+
+  const handleCreateRequirement = async (requirementData) => {
+    try {
+      setError('');
+      await apiFetch('/api/admin/jobs', {
+        method: 'POST',
+        body: JSON.stringify(requirementData),
+      });
+      setSuccessMessage('Job requirement posted successfully.');
+      fetchJobs();
+    } catch (err) {
+      setError(err.message || 'Failed to post job requirement');
+      throw err;
     }
   };
 
@@ -272,12 +383,12 @@ export default function App() {
         body.note = note || shortlistedJobIdOrNote;
       }
 
-      const path = isSubAdmin
-        ? `/api/sub-admin/candidates/${candidateId}/status`
-        : `/api/admin/candidates/${candidateId}/status`;
-
-      await apiFetch(path, { method: 'PUT', body: JSON.stringify(body) });
-      setSuccessMessage(`Candidate status updated to ${newStatus.replace(/_/g, ' ').toLowerCase()}`);
+      if (isSubAdmin) {
+        await updateCandidateStatusSubAdmin(candidateId, body);
+      } else {
+        await updateCandidateStatusAdmin(candidateId, body);
+      }
+      setSuccessMessage(`Candidate status updated to ${formatStatus(newStatus).toLowerCase()}`);
       if (activeTab === 'candidates' || activeTab === 'assignment') fetchCandidates();
       if (activeTab === 'match' && selectedJob) fetchJobMatches(selectedJob.id);
     } catch (err) {
@@ -287,10 +398,7 @@ export default function App() {
 
   const handleAssign = async (payload) => {
     try {
-      await apiFetch('/api/admin/candidates/assign', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      await assignCandidates(payload);
       setSuccessMessage(`Successfully assigned ${payload.candidateIds.length} candidates!`);
       fetchCandidates();
     } catch (err) {
@@ -300,7 +408,7 @@ export default function App() {
 
   const handleSubAdminCreate = async (form) => {
     try {
-      await apiFetch('/api/super-admin/sub-admins', { method: 'POST', body: JSON.stringify(form) });
+      await createSubAdmin(form);
       setSuccessMessage('Sub-admin created');
       fetchSubAdmins();
     } catch (err) {
@@ -308,13 +416,14 @@ export default function App() {
       if (err.message.includes('Session expired') || err.message.includes('insufficient permissions')) {
         handleLogout();
       }
+      throw err;
     }
   };
 
   const handleSubAdminUpdate = async (id, form) => {
     try {
       const { password, ...rest } = form;
-      await apiFetch(`/api/super-admin/sub-admins/${id}`, { method: 'PUT', body: JSON.stringify(rest) });
+      await updateSubAdmin(id, rest);
       setSuccessMessage('Sub-admin updated');
       fetchSubAdmins();
     } catch (err) {
@@ -327,10 +436,7 @@ export default function App() {
 
   const handleSubAdminDeactivate = async (id, reassignOpenCandidatesTo) => {
     try {
-      await apiFetch(`/api/super-admin/sub-admins/${id}/deactivate`, {
-        method: 'PUT',
-        body: JSON.stringify({ reassignOpenCandidatesTo }),
-      });
+      await deactivateSubAdmin(id, { reassignOpenCandidatesTo });
       setSuccessMessage('Sub-admin deactivated');
       fetchSubAdmins();
     } catch (err) {
@@ -343,7 +449,7 @@ export default function App() {
 
   const handleAdminCreate = async (form) => {
     try {
-      await apiFetch('/api/super-admin/admins', { method: 'POST', body: JSON.stringify(form) });
+      await createAdmin(form);
       setSuccessMessage('Admin created');
       fetchAdmins();
     } catch (err) {
@@ -351,12 +457,13 @@ export default function App() {
       if (err.message.includes('Session expired') || err.message.includes('insufficient permissions')) {
         handleLogout();
       }
+      throw err;
     }
   };
 
   const handleAdminDeactivate = async (id) => {
     try {
-      await apiFetch(`/api/super-admin/admins/${id}/deactivate`, { method: 'PUT' });
+      await deactivateAdmin(id);
       setSuccessMessage('Admin deactivated');
       fetchAdmins();
     } catch (err) {
@@ -369,7 +476,7 @@ export default function App() {
 
   const handleSubAdminActivate = async (id) => {
     try {
-      await apiFetch(`/api/super-admin/sub-admins/${id}/activate`, { method: 'PUT' });
+      await activateSubAdmin(id);
       setSuccessMessage('Sub-admin successfully activated');
       fetchSubAdmins();
     } catch (err) {
@@ -382,7 +489,7 @@ export default function App() {
 
   const handleAdminActivate = async (id) => {
     try {
-      await apiFetch(`/api/super-admin/admins/${id}/activate`, { method: 'PUT' });
+      await activateAdmin(id);
       setSuccessMessage('Admin successfully activated');
       fetchAdmins();
     } catch (err) {
@@ -395,7 +502,7 @@ export default function App() {
 
   const handleSubAdminDelete = async (id) => {
     try {
-      await apiFetch(`/api/super-admin/sub-admins/${id}`, { method: 'DELETE' });
+      await deleteSubAdmin(id);
       setSuccessMessage('Sub-admin permanently deleted');
       fetchSubAdmins();
       fetchCandidates();
@@ -409,7 +516,7 @@ export default function App() {
 
   const handleAdminDelete = async (id) => {
     try {
-      await apiFetch(`/api/super-admin/admins/${id}`, { method: 'DELETE' });
+      await deleteAdmin(id);
       setSuccessMessage('Admin permanently deleted');
       fetchAdmins();
     } catch (err) {
@@ -423,7 +530,7 @@ export default function App() {
   const handleAddCandidate = async (data) => {
     try {
       setError('');
-      await apiFetch('/api/sub-admin/candidates', { method: 'POST', body: JSON.stringify(data) });
+      await createCandidateSubAdmin(data);
       setSuccessMessage('Candidate added');
       fetchCandidates();
     } catch (err) {
@@ -432,16 +539,29 @@ export default function App() {
     }
   };
 
+  const handleEditCandidate = async (candidateId, data) => {
+    try {
+      setError('');
+      if (isSubAdmin) {
+        await updateCandidateSubAdmin(candidateId, data);
+      } else {
+        await updateCandidateAdmin(candidateId, data);
+      }
+      setSuccessMessage('Candidate details updated successfully.');
+      fetchCandidates();
+    } catch (err) {
+      setError(err.message || 'Failed to update candidate');
+      throw err;
+    }
+  };
+
   const handleAddNote = async (candidateId, note, callbackScheduledFor) => {
-    await apiFetch(`/api/sub-admin/candidates/${candidateId}/notes`, {
-      method: 'POST',
-      body: JSON.stringify({ note, callbackScheduledFor }),
-    });
+    await addCandidateNote(candidateId, { note, callbackScheduledFor });
     setSuccessMessage('Note added');
   };
 
   const handleFetchNotes = async (candidateId) => {
-    const data = await apiFetch(`/api/sub-admin/candidates/${candidateId}/notes`);
+    const data = await fetchCandidateNotes(candidateId);
     return data.logs || [];
   };
 
@@ -497,6 +617,7 @@ export default function App() {
               setFilter={setEmployersFilter}
               loading={loading}
               onUpdateStatus={updateEmployerStatus}
+              onCreateEmployer={handleCreateEmployer}
             />
           )}
 
@@ -509,16 +630,24 @@ export default function App() {
               setDistrictFilter={setCandidatesDistrict}
               roleFilter={candidates_role}
               setRoleFilter={setCandidatesRole}
+              minAge={candidates_minAge}
+              setMinAge={setCandidatesMinAge}
+              maxAge={candidates_maxAge}
+              setMaxAge={setCandidatesMaxAge}
               searchQuery={searchQuery}
               setSearchQuery={setSearchQuery}
               sortBy={sortBy}
               setSortBy={setSortBy}
+              sortDirection={sortDirection}
+              setSortDirection={setSortDirection}
               loading={loading}
               onUpdateStatus={updateCandidateStatus}
               onAssignToSubAdmin={(ids, subAdminId) => handleAssign({ candidateIds: ids, subAdminId })}
               subAdmins={subAdmins}
               jobs={jobs}
               duplicates={duplicates}
+              statusCounts={statusCounts}
+              pagination={paginationProps}
             />
           )}
 
@@ -529,19 +658,28 @@ export default function App() {
               loading={loading}
               onAssign={handleAssign}
               duplicates={duplicates}
+              statusCounts={statusCounts}
+              pagination={paginationProps}
             />
           )}
 
           {isAdmin && activeTab === 'tracker' && (
-            <RequirementsTracker jobs={jobs} loading={loading} />
+            <RequirementsTracker
+              jobs={jobs}
+              loading={loading}
+              employers={employers}
+              onCreateRequirement={handleCreateRequirement}
+              onCreateEmployer={handleCreateEmployer}
+            />
           )}
 
-          {isAdmin && activeTab === 'match' && (
+          {isSuperAdmin && activeTab === 'match' && (
             <MatchEngine
               jobs={jobs}
               selectedJob={selectedJob}
               setSelectedJob={setSelectedJob}
               matchedCandidates={matchedCandidates}
+              matchTotal={matchTotal}
               loading={loading}
               fetchJobMatches={fetchJobMatches}
               onUpdateStatus={updateCandidateStatus}
@@ -586,6 +724,9 @@ export default function App() {
               onUpdateStatus={updateCandidateStatus}
               onAddNote={handleAddNote}
               onFetchNotes={handleFetchNotes}
+              statusCounts={statusCounts}
+              onEditCandidate={handleEditCandidate}
+              pagination={paginationProps}
             />
           )}
         </div>

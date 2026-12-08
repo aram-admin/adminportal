@@ -1,13 +1,19 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Filter, ArrowUpDown, Loader, Users, Send, AlertTriangle, Download } from 'lucide-react';
-import { ALL_CANDIDATE_STATUSES, formatStatus, sourceBadgeClass, TN_DISTRICTS, JOB_ROLES } from '../constants';
+import { Search, Filter, ArrowUpDown, ArrowUp, ArrowDown, Loader, Send, AlertTriangle, Download } from 'lucide-react';
+import { ALL_CANDIDATE_STATUSES, formatStatus, sourceBadgeClass, JOB_ROLES } from '../constants';
+import { STATES_AND_DISTRICTS } from '../utils/locationData';
+const TN_DISTRICTS = STATES_AND_DISTRICTS["Tamil Nadu"];
 import { useConfirm } from '../context/ConfirmContext';
 import ShortlistJobModal from './ShortlistJobModal';
+import CandidateDetailsModal from './CandidateDetailsModal';
+import LoadMoreFooter from './LoadMoreFooter';
 
 export default function CandidatesDirectory({ 
-  candidates, filter, setFilter, districtFilter, setDistrictFilter, roleFilter, setRoleFilter, searchQuery, setSearchQuery, sortBy, setSortBy, loading, onUpdateStatus, onAssignToSubAdmin, subAdmins, jobs = [], duplicates = [],
+  candidates, filter, setFilter, districtFilter, setDistrictFilter, roleFilter, setRoleFilter, minAge, setMinAge, maxAge, setMaxAge, searchQuery, setSearchQuery, sortBy, setSortBy, sortDirection, setSortDirection, loading, onUpdateStatus, onAssignToSubAdmin, subAdmins, jobs = [], duplicates = [], statusCounts = {}, pagination,
 }) {
   const { showConfirm, showAlert } = useConfirm();
+  const [selectedStateFilter, setSelectedStateFilter] = useState('Tamil Nadu');
+  const [selectedCandidate, setSelectedCandidate] = useState(null);
   const [delegationMode, setDelegationMode] = useState(false);
   const [shortlistTarget, setShortlistTarget] = useState(null);
   const [delDistrict, setDelDistrict] = useState('');
@@ -15,50 +21,7 @@ export default function CandidatesDirectory({
   const [delCount, setDelCount] = useState('');
   const [delSubAdmin, setDelSubAdmin] = useState('');
 
-  const handleExportCSV = () => {
-    if (!candidates.length) return showAlert('Export Alert', 'No candidate data to export.', 'warning');
-    
-    const headers = [
-      'Candidate ID',
-      'Name',
-      'Phone',
-      'Alternate Phone',
-      'District',
-      'Roles',
-      'Status',
-      'Source',
-      'Assigned To',
-      'Registered Date'
-    ];
-    
-    const rows = candidates.map(c => [
-      c.id,
-      c.fullName || '',
-      c.phoneNumber1 || '',
-      c.phoneNumber2 || '',
-      c.presentDistrict || '',
-      (c.jobRoles || []).join('; '),
-      c.status || '',
-      c.source || '',
-      c.assignedTo?.name || 'Unassigned',
-      c.createdAt ? new Date(c.createdAt).toLocaleDateString() : ''
-    ]);
-    
-    const csvContent = [
-      headers.join(','),
-      ...rows.map(row => row.map(val => `"${String(val).replace(/"/g, '""')}"`).join(','))
-    ].join('\n');
-    
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `Candidates_Directory_${filter || 'ALL'}_${new Date().toISOString().slice(0, 10)}.csv`);
-    link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+
 
   const duplicatePhones = useMemo(() => {
     const set = new Set();
@@ -129,80 +92,36 @@ export default function CandidatesDirectory({
             placeholder="Search by Name, ID, or Contact Number..." 
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-lg text-sm bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
+            className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-lg text-sm bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
           />
         </div>
         <div className="flex gap-2 justify-end">
           <button 
-            onClick={() => setDelegationMode(!delegationMode)}
-            className={`flex items-center gap-1.5 px-3 py-2 border rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-              delegationMode ? 'bg-indigo-50 border-indigo-200 text-indigo-700' : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" /> Delegate
-          </button>
-          <button 
-            onClick={() => setSortBy(sortBy === 'salary' ? 'name' : 'salary')}
+            onClick={() => {
+              if (sortBy === 'name') {
+                setSortBy('salary');
+                setSortDirection('desc');
+              } else if (sortDirection === 'desc') {
+                setSortDirection('asc');
+              } else {
+                setSortBy('name');
+                setSortDirection('desc');
+              }
+            }}
             className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-600 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <ArrowUpDown className="w-3.5 h-3.5" /> Sort {sortBy === 'salary' ? 'Salary' : 'Name'}
+            {sortBy === 'salary' ? (
+              sortDirection === 'asc' ? <ArrowUp className="w-3.5 h-3.5" /> : <ArrowDown className="w-3.5 h-3.5" />
+            ) : (
+              <ArrowUpDown className="w-3.5 h-3.5" />
+            )}
+            {sortBy === 'salary' 
+              ? `Salary: ${sortDirection === 'asc' ? 'Low → High' : 'High → Low'}` 
+              : 'Sort: Name'
+            }
           </button>
         </div>
       </div>
-
-      {delegationMode && (
-        <div className="bg-indigo-50/50 border border-indigo-100 rounded-xl p-4 shadow-sm">
-          <div className="flex items-center gap-2 mb-3">
-            <Send className="w-4 h-4 text-indigo-600" />
-            <h3 className="text-sm font-bold text-indigo-900">Bulk Assign to Sub-Admin</h3>
-          </div>
-          
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-indigo-800 uppercase">Filter District</label>
-              <select value={delDistrict} onChange={(e) => setDelDistrict(e.target.value)} className="w-full p-2 text-sm border border-indigo-200 rounded-md bg-white">
-                <option value="">All Districts</option>
-                {uniqueDistricts.map(d => <option key={d} value={d}>{d}</option>)}
-              </select>
-            </div>
-            
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-indigo-800 uppercase">Filter Role</label>
-              <select value={delRole} onChange={(e) => setDelRole(e.target.value)} className="w-full p-2 text-sm border border-indigo-200 rounded-md bg-white">
-                <option value="">All Roles</option>
-                {uniqueRoles.map(r => <option key={r} value={r}>{r}</option>)}
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-indigo-800 uppercase">Select Sub-Admin</label>
-              <select value={delSubAdmin} onChange={(e) => setDelSubAdmin(e.target.value)} className="w-full p-2 text-sm border border-indigo-200 rounded-md bg-white">
-                <option value="">-- Choose --</option>
-                {subAdmins.map(sa => <option key={sa.id} value={sa.id}>{sa.name}</option>)}
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-indigo-800 uppercase">Count (Max: {delegatedCandidates.length})</label>
-              <input 
-                type="number" 
-                placeholder={`All ${delegatedCandidates.length}`}
-                value={delCount} 
-                onChange={(e) => setDelCount(e.target.value)}
-                max={delegatedCandidates.length}
-                className="w-full p-2 text-sm border border-indigo-200 rounded-md bg-white outline-none"
-              />
-            </div>
-
-            <button 
-              onClick={handleDelegationSubmit}
-              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2 rounded-md text-sm transition-colors cursor-pointer shadow-sm"
-            >
-              Assign Selected
-            </button>
-          </div>
-        </div>
-      )}
 
       <div className="flex flex-wrap gap-1.5 sm:gap-2 items-center w-full justify-between">
         <div className="flex flex-wrap gap-1.5 sm:gap-2 items-center">
@@ -212,8 +131,27 @@ export default function CandidatesDirectory({
             className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 bg-white cursor-pointer"
           >
             <option value="">All Statuses</option>
-            {ALL_CANDIDATE_STATUSES.map((s) => (
-              <option key={s} value={s}>{formatStatus(s)}</option>
+            {ALL_CANDIDATE_STATUSES.map((s) => {
+              const count = statusCounts[s] ?? 0;
+              return (
+                <option key={s} value={s}>
+                  {formatStatus(s)} ({count})
+                </option>
+              );
+            })}
+          </select>
+
+          <select
+            value={selectedStateFilter}
+            onChange={(e) => {
+              setSelectedStateFilter(e.target.value);
+              setDistrictFilter('');
+            }}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 bg-white cursor-pointer"
+          >
+            <option value="">All States</option>
+            {Object.keys(STATES_AND_DISTRICTS).map((st) => (
+              <option key={st} value={st}>{st}</option>
             ))}
           </select>
 
@@ -223,7 +161,10 @@ export default function CandidatesDirectory({
             className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 bg-white cursor-pointer"
           >
             <option value="">All Districts</option>
-            {TN_DISTRICTS.map((d) => (
+            {(selectedStateFilter
+              ? (STATES_AND_DISTRICTS[selectedStateFilter] || [])
+              : Object.values(STATES_AND_DISTRICTS).flat()
+            ).map((d) => (
               <option key={d} value={d}>{d}</option>
             ))}
           </select>
@@ -238,19 +179,35 @@ export default function CandidatesDirectory({
               <option key={r} value={r}>{r}</option>
             ))}
           </select>
-        </div>
 
-        <button
-          onClick={handleExportCSV}
-          className="px-3 py-1.5 rounded-lg text-xs font-medium border border-indigo-200 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition-all cursor-pointer flex items-center gap-1.5 shadow-sm"
-        >
-          <Download className="w-3.5 h-3.5" /> Export CSV
-        </button>
+          <div className="flex items-center gap-1.5 border border-slate-200 rounded-lg bg-white px-2.5 py-1">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Age:</span>
+            <input
+              type="number"
+              min="18"
+              max="99"
+              placeholder="Min"
+              value={minAge}
+              onChange={(e) => setMinAge(e.target.value)}
+              className="w-10 text-xs font-semibold focus:outline-none bg-transparent"
+            />
+            <span className="text-slate-300 font-normal text-xs">-</span>
+            <input
+              type="number"
+              min="18"
+              max="99"
+              placeholder="Max"
+              value={maxAge}
+              onChange={(e) => setMaxAge(e.target.value)}
+              className="w-10 text-xs font-semibold focus:outline-none bg-transparent"
+            />
+          </div>
+        </div>
       </div>
 
       {loading ? (
         <div className="flex justify-center items-center py-12">
-          <Loader className="w-6 h-6 animate-spin text-emerald-600" />
+          <Loader className="w-6 h-6 animate-spin text-indigo-600" />
         </div>
       ) : candidates.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-slate-500">
@@ -264,12 +221,17 @@ export default function CandidatesDirectory({
                 <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
                   <div>
                     <h4 className="font-bold text-slate-900 text-base">
-                      {candidate.fullName || 'N/A'}
+                      <span 
+                        onClick={() => setSelectedCandidate(candidate)} 
+                        className="hover:underline hover:text-indigo-650 cursor-pointer text-indigo-600 transition-colors"
+                      >
+                        {candidate.fullName || 'N/A'}
+                      </span>
                       {duplicatePhones.has(candidate.phoneNumber1) && (
                         <AlertTriangle className="inline w-3.5 h-3.5 text-amber-500 ml-1" title="Duplicate phone" />
                       )}
                     </h4>
-                    <p className="text-[11px] font-mono font-bold text-emerald-600 mt-0.5">#{candidate.id}</p>
+                    <p className="text-[11px] font-mono font-bold text-indigo-600 mt-0.5">#{candidate.id}</p>
                     <span className={`inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full border ${sourceBadgeClass(candidate.sourceLabel)}`}>
                       {candidate.sourceLabel || candidate.source}
                     </span>
@@ -290,8 +252,13 @@ export default function CandidatesDirectory({
 
                 <div className="text-xs space-y-2 grid grid-cols-1 sm:grid-cols-2 gap-x-2 gap-y-1.5 text-slate-600">
                   <div><strong>Mobile:</strong> <span className="font-mono">{candidate.phoneNumber1}</span></div>
-                  <div><strong>District:</strong> {candidate.presentDistrict || 'N/A'}</div>
+                  <div><strong>Present District:</strong> {candidate.presentDistrict || 'N/A'}</div>
+                  <div><strong>Expected Salary:</strong> <span className="font-semibold text-slate-900">{candidate.expectedSalary || 'N/A'}</span></div>
                   <div><strong>Registered:</strong> {candidate.createdAt ? new Date(candidate.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : 'N/A'}</div>
+                  
+                  <div className="sm:col-span-2">
+                    <strong>Preferred Districts:</strong> {candidate.preferredDistricts && candidate.preferredDistricts.length > 0 ? candidate.preferredDistricts.join(', ') : 'N/A'}
+                  </div>
                   
                   <div className="sm:col-span-2">
                     <strong>Targeted Roles:</strong>
@@ -321,7 +288,7 @@ export default function CandidatesDirectory({
                     {filter === 'PENDING_ADMIN_CALL' && (
                       <button 
                         onClick={() => handleStatusTransition(candidate.id, candidate.shortlistedJobId, 'SHORTLISTED')}
-                        className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer text-center"
+                        className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer text-center"
                       >
                         Shortlist
                       </button>
@@ -353,12 +320,10 @@ export default function CandidatesDirectory({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500 border-b border-slate-200">
-                  <th className="p-4">Candidate ID</th>
-                  <th className="p-4">Full Name</th>
-                  <th className="p-4">Primary Mobile</th>
-                  <th className="p-4">Targeted Roles</th>
-                  <th className="p-4">Languages</th>
-                  <th className="p-4">District Preference</th>
+                  <th className="p-4">Candidate Details</th>
+                  <th className="p-4">Roles & Languages</th>
+                  <th className="p-4">Locations</th>
+                  <th className="p-4">Expected Salary</th>
                   <th className="p-4">Registered Date</th>
                   {(filter === 'SHORTLISTED' || filter === 'PLACED') ? (
                     <th className="p-4 text-amber-700 bg-amber-50/50">Assigned Company</th>
@@ -371,32 +336,68 @@ export default function CandidatesDirectory({
               <tbody className="divide-y divide-slate-100 text-sm text-slate-600">
                 {candidates.map((candidate) => (
                   <tr key={candidate.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="p-4 font-mono text-xs text-emerald-600 font-bold">#{candidate.id}</td>
-                    <td className="p-4 font-semibold text-slate-900">{candidate.fullName || 'N/A'}</td>
-                    <td className="p-4 font-mono">{candidate.phoneNumber1}</td>
+                    {/* Candidate Details */}
                     <td className="p-4">
-                      {candidate.jobRoles && candidate.jobRoles.length > 0 ? (
-                        candidate.jobRoles.slice(0, 2).map((role, idx) => (
-                          <span key={idx} className="bg-slate-100 text-slate-800 px-2 py-0.5 rounded text-xs mr-1 inline-block">{role}</span>
-                        ))
-                      ) : <span className="text-slate-400">-</span>}
+                      <div className="font-semibold text-slate-900 flex items-center">
+                        <span 
+                          onClick={() => setSelectedCandidate(candidate)} 
+                          className="hover:underline hover:text-indigo-650 cursor-pointer text-indigo-600 transition-colors"
+                        >
+                          {candidate.fullName || 'N/A'}
+                        </span>
+                        {duplicatePhones.has(candidate.phoneNumber1) && (
+                          <AlertTriangle className="inline w-3.5 h-3.5 text-amber-500 ml-1.5" title="Duplicate phone" />
+                        )}
+                      </div>
+                      <div className="flex gap-2 items-center mt-1 text-[11px]">
+                        <span className="font-mono text-indigo-600 font-bold">#{candidate.id}</span>
+                        <span className="text-slate-300">|</span>
+                        <span className="font-mono text-slate-500">{candidate.phoneNumber1}</span>
+                      </div>
                     </td>
-                    <td className="p-4">
-                      {candidate.languagesKnown && candidate.languagesKnown.length > 0 ? (
-                        <div className="flex flex-wrap gap-1">
-                          {candidate.languagesKnown.map((lang, idx) => (
-                            <span key={idx} className="bg-emerald-50 text-emerald-700 border border-emerald-100 px-1.5 py-0.5 rounded text-xs font-medium">{lang}</span>
-                          ))}
+
+                    {/* Roles & Languages */}
+                    <td className="p-4 space-y-1">
+                      <div className="flex flex-wrap gap-1">
+                        {candidate.jobRoles && candidate.jobRoles.length > 0 ? (
+                          candidate.jobRoles.slice(0, 2).map((role, idx) => (
+                            <span key={idx} className="bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded text-[11px] inline-block">{role}</span>
+                          ))
+                        ) : <span className="text-slate-400">-</span>}
+                      </div>
+                      {candidate.languagesKnown && candidate.languagesKnown.length > 0 && (
+                        <div className="text-[11px] text-slate-500">
+                          Languages: <span className="font-medium text-slate-700">{candidate.languagesKnown.join(', ')}</span>
                         </div>
-                      ) : <span className="text-slate-400">-</span>}
+                      )}
                     </td>
-                    <td className="p-4">{candidate.presentDistrict || 'N/A'}</td>
-                    <td className="p-4 whitespace-nowrap">
+
+                    {/* Locations */}
+                    <td className="p-4 text-xs space-y-1">
+                      <div><span className="text-slate-400">Present:</span> <span className="font-medium text-slate-700">{candidate.presentDistrict || 'N/A'}</span></div>
+                      <div className="max-w-[180px] truncate" title={candidate.preferredDistricts?.join(', ')}>
+                        <span className="text-slate-400">Preferred:</span>{' '}
+                        <span className="font-medium text-slate-700">
+                          {candidate.preferredDistricts && candidate.preferredDistricts.length > 0 ? (
+                            candidate.preferredDistricts.length > 2 
+                              ? `${candidate.preferredDistricts.slice(0, 2).join(', ')} +${candidate.preferredDistricts.length - 2}` 
+                              : candidate.preferredDistricts.join(', ')
+                          ) : 'N/A'}
+                        </span>
+                      </div>
+                    </td>
+
+                    {/* Expected Salary */}
+                    <td className="p-4 font-semibold text-indigo-600">{candidate.expectedSalary || 'N/A'}</td>
+
+                    {/* Registered Date */}
+                    <td className="p-4 whitespace-nowrap text-xs">
                       {candidate.createdAt ? new Date(candidate.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : 'N/A'}
                     </td>
                     
+                    {/* Status / Company */}
                     {(filter === 'SHORTLISTED' || filter === 'PLACED') ? (
-                      <td className="p-4 font-bold text-slate-900 bg-amber-50/10">
+                      <td className="p-4 font-bold text-slate-900 bg-amber-50/10 text-xs">
                         🏢 {getCompanyLabel(candidate)}
                       </td>
                     ) : (
@@ -409,11 +410,12 @@ export default function CandidatesDirectory({
                       </td>
                     )}
 
+                    {/* Actions */}
                     {filter === 'PENDING_ADMIN_CALL' && (
                       <td className="p-4 text-right">
                         <button 
                           onClick={() => handleStatusTransition(candidate.id, candidate.shortlistedJobId, 'SHORTLISTED')}
-                          className="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                          className="bg-indigo-600 hover:bg-indigo-700 text-white px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
                         >
                           Shortlist
                         </button>
@@ -444,6 +446,8 @@ export default function CandidatesDirectory({
         </>
       )}
 
+      {!loading && <LoadMoreFooter pagination={pagination} />}
+
       {shortlistTarget && (
         <ShortlistJobModal
           jobs={jobs}
@@ -452,6 +456,13 @@ export default function CandidatesDirectory({
             onUpdateStatus(shortlistTarget.candidateId, 'SHORTLISTED', jobId);
             setShortlistTarget(null);
           }}
+        />
+      )}
+
+      {selectedCandidate && (
+        <CandidateDetailsModal
+          candidate={selectedCandidate}
+          onClose={() => setSelectedCandidate(null)}
         />
       )}
     </div>
